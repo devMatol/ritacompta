@@ -9,6 +9,7 @@ import { Search, Package, MoreHorizontal, Check, Edit2, Trash2, ArrowUpDown, Ext
 interface InventoryTabProps {
   items: Item[];
   vintedCatalog: VintedItem[];
+  filterResetToken?: number;
   onOpenSaleModal: (item: Item) => void;
   onNavigateAdd: () => void;
   onUpdatePurchasePrice: (itemId: string, newPrice: number | null) => void;
@@ -21,6 +22,7 @@ type FilterStatus = 'all' | 'unpriced' | 'vinted_matched' | 'not_on_vinted';
 export const InventoryTab: React.FC<InventoryTabProps> = ({
   items,
   vintedCatalog,
+  filterResetToken,
   onOpenSaleModal,
   onNavigateAdd,
   onUpdatePurchasePrice,
@@ -34,6 +36,16 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
   const [selectedItemForDetail, setSelectedItemForDetail] = useState<Item | null>(null);
 
   const menuRef = useRef<HTMLDivElement>(null);
+
+  // Automatically reset search and filters to show newly added items at the top
+  useEffect(() => {
+    if (filterResetToken) {
+      setSearch('');
+      setSelectedCategory('ALL');
+      setStatusFilter('all');
+      setSortBy('newest');
+    }
+  }, [filterResetToken]);
 
   // Close dropdown on click outside
   useEffect(() => {
@@ -103,8 +115,12 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
           if (aSet && !bSet) return 1;
           return 0;
         case 'newest':
-        default:
-          return b.id.localeCompare(a.id);
+        default: {
+          const tA = a.purchaseDate ? new Date(a.purchaseDate).getTime() : 0;
+          const tB = b.purchaseDate ? new Date(b.purchaseDate).getTime() : 0;
+          if (tB !== tA) return tB - tA;
+          return b.id.localeCompare(a.id, undefined, { numeric: true });
+        }
       }
     });
 

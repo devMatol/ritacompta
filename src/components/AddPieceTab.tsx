@@ -1,18 +1,22 @@
-import React, { useState, useRef } from 'react';
-import { Item, VintedItem } from '../types';
+import React, { useState, useRef, useMemo } from 'react';
+import { Item, Sale, VintedItem } from '../types';
 import { smartMatch } from '../services/matching';
-import { Camera, X, Check } from 'lucide-react';
+import { getNextAvailableItemId } from '../services/itemUtils';
+import { Camera, X, Check, Loader2 } from 'lucide-react';
 
 interface AddPieceTabProps {
-  onAddItem: (item: Item) => void;
+  onAddItem: (item: Item) => Promise<Item | void> | void;
   vintedCatalog: VintedItem[];
-  existingItemsCount: number;
+  items?: Item[];
+  sales?: Sale[];
+  existingItemsCount?: number;
 }
 
 export const AddPieceTab: React.FC<AddPieceTabProps> = ({
   onAddItem,
   vintedCatalog,
-  existingItemsCount
+  items = [],
+  sales = []
 }) => {
   const [brand, setBrand] = useState('');
   const [title, setTitle] = useState('');
@@ -22,8 +26,12 @@ export const AddPieceTab: React.FC<AddPieceTabProps> = ({
   const [purchasePrice, setPurchasePrice] = useState('');
   const [targetPrice, setTargetPrice] = useState('');
   const [photoBase64, setPhotoBase64] = useState<string>('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Dynamically calculate guaranteed unique ID
+  const nextId = useMemo(() => getNextAvailableItemId(items, sales), [items, sales]);
 
   const brandSuggestions = [
     'Dolce & Gabbana',
@@ -51,56 +59,70 @@ export const AddPieceTab: React.FC<AddPieceTabProps> = ({
     reader.readAsDataURL(file);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!brand.trim() || !title.trim()) return;
+    if (!brand.trim() || !title.trim() || isSubmitting) return;
 
-    const pPrice = purchasePrice === '' ? null : Math.max(0, parseFloat(purchasePrice) || 0);
-    const parsedTarget = targetPrice !== '' ? parseFloat(targetPrice) : NaN;
-    const tPrice = !isNaN(parsedTarget) ? Math.max(0, parsedTarget) : (pPrice !== null && pPrice > 0 ? pPrice * 2.5 : 0);
+    setIsSubmitting(true);
+    try {
+      const pPrice = purchasePrice === '' ? null : Math.max(0, parseFloat(purchasePrice) || 0);
+      const parsedTarget = targetPrice !== '' ? parseFloat(targetPrice) : NaN;
+      const tPrice = !isNaN(parsedTarget) ? Math.max(0, parsedTarget) : (pPrice !== null && pPrice > 0 ? pPrice * 2.5 : 0);
 
-    const newItem: Item = {
-      id: `RITA-${String(existingItemsCount + 1).padStart(3, '0')}`,
-      brand: brand.trim(),
-      title: title.trim(),
-      category,
-      size: size.trim(),
-      source,
-      purchasePrice: pPrice,
-      targetPrice: tPrice,
-      photo: photoBase64,
-      purchaseDate: new Date().toISOString().split('T')[0],
-      costExplicitlySet: pPrice !== null
-    };
+      const newItem: Item = {
+        id: nextId,
+        brand: brand.trim(),
+        title: title.trim(),
+        category,
+        size: size.trim(),
+        source,
+        purchasePrice: pPrice,
+        targetPrice: tPrice,
+        photo: photoBase64,
+        purchaseDate: new Date().toISOString().split('T')[0],
+        costExplicitlySet: pPrice !== null
+      };
 
-    onAddItem(newItem);
+      const savedItem = await onAddItem(newItem);
+      const finalItem = (savedItem && typeof savedItem === 'object' && 'id' in savedItem) ? (savedItem as Item) : newItem;
 
-    // Instant Match feedback
-    const match = smartMatch(newItem, vintedCatalog);
-    if (match.matched) {
-      alert(`Pièce ajoutée au stock.\nRéconciliation Vinted automatique : "${match.vintedItem?.title}" (${match.vintedItem?.price} €).`);
-    } else {
-      alert(`Pièce enregistrée dans l'inventaire.`);
+      // Instant Match feedback
+      const match = smartMatch(finalItem, vintedCatalog);
+      if (match.matched) {
+        alert(`Pièce ajoutée au stock (#${finalItem.id}).\nRéconciliation Vinted automatique : "${match.vintedItem?.title}" (${match.vintedItem?.price} €).`);
+      } else {
+        alert(`Pièce enregistrée dans l'inventaire (#${finalItem.id}).`);
+      }
+
+      // Reset
+      setBrand('');
+      setTitle('');
+      setPurchasePrice('');
+      setTargetPrice('');
+      setPhotoBase64('');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    } catch (err) {
+      console.error("Erreur lors de l'enregistrement :", err);
+      alert("Erreur lors de l'enregistrement : " + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      setIsSubmitting(false);
     }
-
-    // Reset
-    setBrand('');
-    setTitle('');
-    setPurchasePrice('');
-    setTargetPrice('');
-    setPhotoBase64('');
-    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   return (
     <div className="max-w-2xl mx-auto p-5 sm:p-7 card-glossy animate-fade-in">
-      <div className="pb-4 mb-5 border-b border-[rgba(255,190,220,0.07)]">
-        <h1 className="text-xl sm:text-2xl font-bold text-primary tracking-tight">
-          Ajout rapide d'une pièce
-        </h1>
-        <p className="text-xs text-secondary mt-0.5">
-          Prenez une photo et enregistrez votre coût d'acquisition pour alimenter le stock.
-        </p>
+      <div className="pb-4 mb-5 border-b border-[rgba(255,190,220,0.07)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold text-primary tracking-tight">
+            Ajout rapide d'une pièce
+          </h1>
+          <p className="text-xs text-secondary mt-0.5">
+            Prenez une photo et enregistrez votre coût d'acquisition pour alimenter le stock.
+          </p>
+        </div>
+        <span className="text-xs font-mono px-3 py-1 rounded-sm bg-white/5 border border-white/10 text-accent-pale shrink-0 self-start sm:self-auto font-medium">
+          #{nextId}
+        </span>
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -138,7 +160,7 @@ export const AddPieceTab: React.FC<AddPieceTabProps> = ({
                       setPhotoBase64('');
                       if (fileInputRef.current) fileInputRef.current.value = '';
                     }}
-                    className="inline-flex items-center gap-1 text-[11px] text-corail hover:underline mt-1"
+                    className="inline-flex items-center gap-1 text-[11px] text-corail hover:underline mt-1 cursor-pointer"
                   >
                     <X size={12} />
                     <span>Retirer la photo</span>
@@ -177,7 +199,7 @@ export const AddPieceTab: React.FC<AddPieceTabProps> = ({
                 key={b}
                 type="button"
                 onClick={() => setBrand(b)}
-                className="text-[11px] px-2 py-0.5 rounded-full bg-white/[0.03] hover:bg-white/[0.08] text-secondary hover:text-primary transition-all border border-[rgba(255,190,220,0.08)]"
+                className="text-[11px] px-2 py-0.5 rounded-full bg-white/[0.03] hover:bg-white/[0.08] text-secondary hover:text-primary transition-all border border-[rgba(255,190,220,0.08)] cursor-pointer"
               >
                 {b}
               </button>
@@ -288,10 +310,20 @@ export const AddPieceTab: React.FC<AddPieceTabProps> = ({
         <div className="pt-3">
           <button
             type="submit"
-            className="w-full min-h-[48px] py-3 px-6 text-sm font-bold rounded-2xl btn-primary-pink flex items-center justify-center gap-2 cursor-pointer"
+            disabled={isSubmitting}
+            className="w-full min-h-[48px] py-3 px-6 text-sm font-bold rounded-2xl btn-primary-pink flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 transition-all active:scale-[0.99]"
           >
-            <Check size={16} strokeWidth={2.5} />
-            <span>Enregistrer l'achat</span>
+            {isSubmitting ? (
+              <>
+                <Loader2 size={16} className="animate-spin" />
+                <span>Enregistrement en cours...</span>
+              </>
+            ) : (
+              <>
+                <Check size={16} strokeWidth={2.5} />
+                <span>Enregistrer l'achat</span>
+              </>
+            )}
           </button>
         </div>
 

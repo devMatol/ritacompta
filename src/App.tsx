@@ -12,6 +12,7 @@ import { SaleModal } from './components/SaleModal';
 import { InstallPwaModal } from './components/InstallPwaModal';
 import { CloudSyncModal } from './components/CloudSyncModal';
 import { cleanStr, guessCategory, isVintedItemImported, isSameVintedItem } from './services/matching';
+import { getNextAvailableItemId } from './services/itemUtils';
 import {
   getSupabaseConfig,
   getSupabaseClient,
@@ -45,6 +46,7 @@ export const App: React.FC = () => {
   const [selectedItemForSale, setSelectedItemForSale] = useState<Item | null>(null);
   const [suggestedSalePrice, setSuggestedSalePrice] = useState<number | undefined>(undefined);
   const [suggestedSaleChannel, setSuggestedSaleChannel] = useState<string>('Vinted');
+  const [inventoryFilterResetToken, setInventoryFilterResetToken] = useState(0);
 
   // IndexedDB Live Queries
   const items = useLiveQuery(() => db.items.toArray(), []) || [];
@@ -80,11 +82,11 @@ export const App: React.FC = () => {
           const localItems = await db.items.toArray();
           const localMap = new Map(localItems.map(i => [i.id, i]));
           
-          // Purge stale local items not present in remote Supabase
+          // Push local items not yet present in remote Supabase so newly added items are never lost
           const remoteIds = new Set(remoteItems.map(i => i.id));
-          const itemsToDelete = localItems.filter(i => !remoteIds.has(i.id)).map(i => i.id);
-          if (itemsToDelete.length > 0) {
-            await db.items.bulkDelete(itemsToDelete);
+          const localOnlyItems = localItems.filter(i => !remoteIds.has(i.id));
+          if (localOnlyItems.length > 0) {
+            await cloudBulkAddItems(localOnlyItems);
           }
 
           // Smart merge: Never overwrite an existing valid local price with null.
@@ -302,12 +304,34 @@ export const App: React.FC = () => {
   };
 
   // Handlers with Cloud Propagation
-  const handleAddItem = async (newItem: Item) => {
-    await db.items.add(newItem);
+  const handleAddItem = async (newItem: Item): Promise<Item> => {
+    // 1. Guaranteed collision-free unique ID
+    const guaranteedId = getNextAvailableItemId(items, sales);
+
+    const pieceToSave: Item = {
+      ...newItem,
+      id: guaranteedId,
+      purchaseDate: newItem.purchaseDate || new Date().toISOString().split('T')[0],
+      costExplicitlySet: newItem.purchasePrice !== null && newItem.purchasePrice !== undefined
+    };
+
+    // 2. Put into local Dexie (put safely avoids any primary key collision)
+    await db.items.put(pieceToSave);
+
+    // 3. Immediately propagate to Supabase
     if (getSupabaseConfig().isConfigured) {
-      await cloudAddItem(newItem);
+      try {
+        await cloudAddItem(pieceToSave);
+      } catch (err) {
+        console.warn('Could not sync newly added piece to Supabase immediately:', err);
+      }
     }
+
+    // 4. Reset filters in inventory tab and navigate
+    setInventoryFilterResetToken(prev => prev + 1);
     setActiveTab('inventory');
+
+    return pieceToSave;
   };
 
   const handleOpenSaleModal = (item: Item, suggestedPrice?: number, channel?: string) => {
@@ -494,6 +518,7 @@ export const App: React.FC = () => {
             <InventoryTab
               items={items}
               vintedCatalog={vintedCatalog}
+              filterResetToken={inventoryFilterResetToken}
               onOpenSaleModal={handleOpenSaleModal}
               onNavigateAdd={() => setActiveTab('add')}
               onUpdatePurchasePrice={handleUpdatePurchasePrice}
@@ -523,7 +548,8 @@ export const App: React.FC = () => {
             <AddPieceTab
               onAddItem={handleAddItem}
               vintedCatalog={vintedCatalog}
-              existingItemsCount={items.length + sales.length}
+              items={items}
+              sales={sales}
             />
           )}
         </div>
