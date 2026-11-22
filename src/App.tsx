@@ -305,8 +305,34 @@ export const App: React.FC = () => {
 
   // Handlers with Cloud Propagation
   const handleAddItem = async (newItem: Item): Promise<Item> => {
-    // 1. Guaranteed collision-free unique ID
-    const guaranteedId = getNextAvailableItemId(items, sales);
+    // 1. Fetch fresh list of items and sales directly from database to avoid any stale closure
+    const [freshLocalItems, freshLocalSales] = await Promise.all([
+      db.items.toArray(),
+      db.sales.toArray()
+    ]);
+
+    // Check remote Supabase max RITA id if configured
+    const remoteKnownIds: string[] = [];
+    if (getSupabaseConfig().isConfigured) {
+      try {
+        const client = getSupabaseClient();
+        if (client) {
+          const { data } = await client
+            .from('items')
+            .select('id')
+            .like('id', 'RITA-%')
+            .order('id', { ascending: false })
+            .limit(30);
+          if (data) {
+            remoteKnownIds.push(...data.map(d => d.id));
+          }
+        }
+      } catch (err) {
+        console.warn('Could not fetch remote IDs for collision check:', err);
+      }
+    }
+
+    const guaranteedId = getNextAvailableItemId(freshLocalItems, freshLocalSales, remoteKnownIds);
 
     const pieceToSave: Item = {
       ...newItem,
@@ -320,10 +346,10 @@ export const App: React.FC = () => {
 
     // 3. Immediately propagate to Supabase
     if (getSupabaseConfig().isConfigured) {
-      try {
-        await cloudAddItem(pieceToSave);
-      } catch (err) {
-        console.warn('Could not sync newly added piece to Supabase immediately:', err);
+      const cloudRes = await cloudAddItem(pieceToSave);
+      if (!cloudRes.success) {
+        console.error('Supabase cloudAddItem failed:', cloudRes.error);
+        alert(`Attention : la pièce #${pieceToSave.id} a été enregistrée sur votre appareil, mais la synchronisation cloud a retourné : ${cloudRes.error}`);
       }
     }
 

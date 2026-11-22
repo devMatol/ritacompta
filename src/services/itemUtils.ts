@@ -5,11 +5,16 @@ import { Item, Sale } from '../types';
  * Finds the highest numerical RITA-XXX identifier across both active stock and sales ledger,
  * ensuring no primary key collision occurs even if items were deleted.
  */
-export function getNextAvailableItemId(items: Item[] = [], sales: Sale[] = []): string {
+export function getNextAvailableItemId(
+  items: Item[] = [],
+  sales: Sale[] = [],
+  extraKnownIds: string[] = []
+): string {
   const allIds: string[] = [
     ...items.map(i => i.id),
     ...sales.map(s => s.itemId).filter(Boolean) as string[],
-    ...sales.map(s => s.id)
+    ...sales.map(s => s.id),
+    ...extraKnownIds
   ];
 
   let maxNum = 0;

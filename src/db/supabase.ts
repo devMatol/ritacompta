@@ -144,15 +144,15 @@ export async function cloudFetchItems(): Promise<Item[] | null> {
   return (data || []).map(rowToItem);
 }
 
-export async function cloudAddItem(item: Item): Promise<boolean> {
+export async function cloudAddItem(item: Item): Promise<{ success: boolean; error?: string }> {
   const client = getSupabaseClient();
-  if (!client) return false;
+  if (!client) return { success: false, error: 'Client Supabase non initialisé' };
   const { error } = await client.from('items').upsert(itemToRow(item));
   if (error) {
     console.error('Error adding item to cloud:', error);
-    return false;
+    return { success: false, error: error.message };
   }
-  return true;
+  return { success: true };
 }
 
 export async function cloudBulkAddItems(items: Item[]): Promise<boolean> {
