@@ -63,92 +63,145 @@ export const App: React.FC = () => {
     return items.filter(item => !vintedCatalog.some(vnt => isSameVintedItem(item, vnt))).length;
   }, [items, vintedCatalog]);
 
+  // Helper: remove from local Dexie any item whose id is already present in sales
+  const purgeSoldItemsFromLocalDb = useCallback(async (extraSoldIds?: Iterable<string>) => {
+    const [localItems, localSales] = await Promise.all([
+      db.items.toArray(),
+      db.sales.toArray()
+    ]);
+    const soldIds = new Set<string>(
+      localSales.map(s => s.itemId).filter((id): id is string => Boolean(id))
+    );
+    if (extraSoldIds) {
+      for (const id of extraSoldIds) {
+        if (id) soldIds.add(id);
+      }
+    }
+    const idsToDelete = localItems.filter(i => soldIds.has(i.id)).map(i => i.id);
+    if (idsToDelete.length > 0) {
+      await db.items.bulkDelete(idsToDelete);
+      console.log(`Purged ${idsToDelete.length} already-sold item(s) from local Dexie.`);
+    }
+    return soldIds;
+  }, []);
+
   // Cloud Sync Handler
   const syncWithCloud = useCallback(async () => {
     const { isConfigured } = getSupabaseConfig();
     if (!isConfigured) {
       setIsCloudConnected(false);
+      await purgeSoldItemsFromLocalDb();
       return;
     }
 
     const client = getSupabaseClient();
     if (!client) {
       setIsCloudConnected(false);
+      await purgeSoldItemsFromLocalDb();
       return;
     }
 
     try {
       setIsCloudConnected(true);
 
-      // 1. Fetch remote items and merge into local Dexie with price rollback protection
+      // 1. Fetch remote sales FIRST so we know every sold itemId (local + cloud) before reconciling items
+      const localSalesBeforeSync = await db.sales.toArray();
+      const remoteSales = await cloudFetchSales();
+      const soldItemIds = new Set<string>(
+        localSalesBeforeSync.map(s => s.itemId).filter((id): id is string => Boolean(id))
+      );
+
+      if (remoteSales) {
+        for (const s of remoteSales) {
+          if (s.itemId) soldItemIds.add(s.itemId);
+        }
+
+        if (remoteSales.length > 0) {
+          const remoteSaleIds = new Set(remoteSales.map(s => s.id));
+          const salesToDelete = localSalesBeforeSync.filter(s => !remoteSaleIds.has(s.id)).map(s => s.id);
+          if (salesToDelete.length > 0) {
+            await db.sales.bulkDelete(salesToDelete);
+          }
+          await db.sales.bulkPut(remoteSales);
+        } else if (localSalesBeforeSync.length > 0) {
+          for (const s of localSalesBeforeSync) {
+            await cloudAddSale(s);
+          }
+        }
+      }
+
+      // 2. Fetch remote items and merge into local Dexie without ever resurrecting deleted/sold items
       const remoteItems = await cloudFetchItems();
       if (remoteItems) {
         if (remoteItems.length > 0) {
           const localItems = await db.items.toArray();
           const localMap = new Map(localItems.map(i => [i.id, i]));
-          
-          // Push local items not yet present in remote Supabase so newly added items are never lost
           const remoteIds = new Set(remoteItems.map(i => i.id));
-          const localOnlyItems = localItems.filter(i => !remoteIds.has(i.id));
-          if (localOnlyItems.length > 0) {
-            await cloudBulkAddItems(localOnlyItems);
+
+          // Only push local items absent from cloud if they were created locally and never synced yet (pendingSync === true)
+          // and NEVER push an item whose id is in sales (local or cloud).
+          const pendingLocalOnly = localItems.filter(
+            i => !remoteIds.has(i.id) && i.pendingSync === true && !soldItemIds.has(i.id)
+          );
+          const staleLocalOnlyIds = localItems
+            .filter(i => !remoteIds.has(i.id) && (i.pendingSync !== true || soldItemIds.has(i.id)))
+            .map(i => i.id);
+
+          if (staleLocalOnlyIds.length > 0) {
+            await db.items.bulkDelete(staleLocalOnlyIds);
           }
 
-          // Smart merge: Never overwrite an existing valid local price with null.
-          // An item only has a valid local price to push to cloud if purchasePrice > 0.
-          // If remote is null and local is 0, local is overwritten with null.
+          if (pendingLocalOnly.length > 0) {
+            const pushedOk = await cloudBulkAddItems(pendingLocalOnly);
+            if (pushedOk) {
+              await db.items.bulkPut(pendingLocalOnly.map(i => ({ ...i, pendingSync: false })));
+            }
+          }
+
+          // Smart merge: Never overwrite an existing valid local price with null, and never keep already-sold items locally.
           const mergedItems: Item[] = [];
           const toPushToCloud: Item[] = [];
 
           for (const remote of remoteItems) {
+            if (soldItemIds.has(remote.id)) continue;
+
             const local = localMap.get(remote.id);
             const localHasRealPrice = local && typeof local.purchasePrice === 'number' && !isNaN(local.purchasePrice) && local.purchasePrice > 0;
 
             if (remote.purchasePrice === null && localHasRealPrice) {
-              mergedItems.push(local);
-              toPushToCloud.push(local);
+              const merged = { ...local, pendingSync: false };
+              mergedItems.push(merged);
+              toPushToCloud.push(merged);
             } else {
-              mergedItems.push(remote);
+              mergedItems.push({ ...remote, pendingSync: false });
             }
           }
 
-          await db.items.bulkPut(mergedItems);
+          if (mergedItems.length > 0) {
+            await db.items.bulkPut(mergedItems);
+          }
           if (toPushToCloud.length > 0) {
             await cloudBulkAddItems(toPushToCloud);
           }
         } else {
-          // If remote is empty, ensure local is seeded if empty, then push to remote
+          // If remote is empty, ensure local is seeded if empty, then push only unsynced non-sold items
           const localCount = await db.items.count();
           if (localCount === 0) {
             await seedInitialInventoryIfEmpty();
           }
           const localItems = await db.items.toArray();
-          if (localItems.length > 0) {
-            await cloudBulkAddItems(localItems);
-          }
-        }
-      }
-
-      // 2. Fetch remote sales and merge
-      const remoteSales = await cloudFetchSales();
-      if (remoteSales) {
-        if (remoteSales.length > 0) {
-          const remoteSaleIds = new Set(remoteSales.map(s => s.id));
-          const localSales = await db.sales.toArray();
-          const salesToDelete = localSales.filter(s => !remoteSaleIds.has(s.id)).map(s => s.id);
-          if (salesToDelete.length > 0) {
-            await db.sales.bulkDelete(salesToDelete);
-          }
-          await db.sales.bulkPut(remoteSales);
-        } else {
-          const localSales = await db.sales.toArray();
-          if (localSales.length > 0) {
-            for (const s of localSales) {
-              await cloudAddSale(s);
+          const itemsToPush = localItems.filter(i => i.pendingSync === true && !soldItemIds.has(i.id));
+          if (itemsToPush.length > 0) {
+            const pushedOk = await cloudBulkAddItems(itemsToPush);
+            if (pushedOk) {
+              await db.items.bulkPut(itemsToPush.map(i => ({ ...i, pendingSync: false })));
             }
           }
         }
       }
+
+      // Always purge any item from local Dexie whose id is present in sales
+      await purgeSoldItemsFromLocalDb(soldItemIds);
 
       // 3. Fetch remote Vinted catalog (never overwrite local catalog with a smaller remote snapshot)
       const remoteCatalog = await cloudFetchVintedCatalog();
@@ -181,7 +234,7 @@ export const App: React.FC = () => {
 
   // Init DB, Cloud & Realtime on Mount
   useEffect(() => {
-    initDatabase();
+    initDatabase().then(() => purgeSoldItemsFromLocalDb());
 
     // Purge legacy 0 values in local Dexie so old cache never corrupts cloud (preserve explicit 0)
     db.items.toArray().then(localItems => {
@@ -238,6 +291,11 @@ export const App: React.FC = () => {
           async (payload) => {
             if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
               const r = payload.new;
+              const localSales = await db.sales.toArray();
+              if (localSales.some(s => s.itemId === r.id)) {
+                await db.items.delete(r.id);
+                return;
+              }
               const hasCost = r.purchase_price !== null && r.purchase_price !== undefined && r.purchase_price !== '';
               const numPrice = hasCost ? Number(r.purchase_price) : null;
               const remotePrice = (numPrice !== null && !isNaN(numPrice) && numPrice >= 0) ? numPrice : null;
@@ -261,7 +319,8 @@ export const App: React.FC = () => {
                 photo: r.photo || '',
                 purchaseDate: r.purchase_date || '',
                 vintedId: r.vinted_id,
-                costExplicitlySet: finalPrice !== null
+                costExplicitlySet: finalPrice !== null,
+                pendingSync: false
               });
             } else if (payload.eventType === 'DELETE') {
               await db.items.delete(payload.old.id);
@@ -287,6 +346,9 @@ export const App: React.FC = () => {
                 purchaseDate: r.purchase_date,
                 paymentMethod: r.payment_method
               });
+              if (r.item_id) {
+                await db.items.delete(r.item_id);
+              }
             }
           }
         )
@@ -306,7 +368,7 @@ export const App: React.FC = () => {
         client.removeChannel(channel);
       }
     };
-  }, [syncWithCloud]);
+  }, [syncWithCloud, purgeSoldItemsFromLocalDb]);
 
   const handleNativeInstall = async () => {
     if (deferredPrompt) {
@@ -354,7 +416,8 @@ export const App: React.FC = () => {
       ...newItem,
       id: guaranteedId,
       purchaseDate: newItem.purchaseDate || new Date().toISOString().split('T')[0],
-      costExplicitlySet: newItem.purchasePrice !== null && newItem.purchasePrice !== undefined
+      costExplicitlySet: newItem.purchasePrice !== null && newItem.purchasePrice !== undefined,
+      pendingSync: true
     };
 
     // 2. Put into local Dexie (put safely avoids any primary key collision)
@@ -363,7 +426,9 @@ export const App: React.FC = () => {
     // 3. Immediately propagate to Supabase
     if (getSupabaseConfig().isConfigured) {
       const cloudRes = await cloudAddItem(pieceToSave);
-      if (!cloudRes.success) {
+      if (cloudRes.success) {
+        await db.items.update(pieceToSave.id, { pendingSync: false });
+      } else {
         console.error('Supabase cloudAddItem failed:', cloudRes.error);
         alert(`Attention : la pièce #${pieceToSave.id} a été enregistrée sur votre appareil, mais la synchronisation cloud a retourné : ${cloudRes.error}`);
       }
@@ -405,11 +470,20 @@ export const App: React.FC = () => {
     };
 
     await db.items.delete(item.id);
-    await db.sales.add(newSale);
+    await db.sales.put(newSale);
 
     if (getSupabaseConfig().isConfigured) {
-      await cloudDeleteItem(item.id);
-      await cloudAddSale(newSale);
+      const saleRes = await cloudAddSale(newSale);
+      if (!saleRes.success) {
+        console.error('Supabase cloudAddSale failed:', saleRes.error);
+        alert(`Erreur de synchronisation cloud lors de l'enregistrement de la vente #${newSale.id} : ${saleRes.error || 'erreur inconnue'}`);
+      } else {
+        const delRes = await cloudDeleteItem(item.id);
+        if (!delRes.success) {
+          console.error('Supabase cloudDeleteItem failed:', delRes.error);
+          alert(`La vente #${newSale.id} a été enregistrée dans le cloud, mais la suppression de la pièce #${item.id} du stock cloud a échoué : ${delRes.error || 'erreur inconnue'}`);
+        }
+      }
     }
 
     setActiveTab('dashboard');
@@ -457,7 +531,8 @@ export const App: React.FC = () => {
         purchaseDate: vnt.publishedDate || new Date().toISOString().split('T')[0],
         publishedDate: vnt.publishedDate,
         vintedId: vnt.id,
-        costExplicitlySet: false
+        costExplicitlySet: false,
+        pendingSync: true
       });
       nextNum++;
     }
@@ -466,7 +541,10 @@ export const App: React.FC = () => {
       // bulkPut guarantees safe import without aborting on collision
       await db.items.bulkPut(newItems);
       if (getSupabaseConfig().isConfigured) {
-        await cloudBulkAddItems(newItems);
+        const pushedOk = await cloudBulkAddItems(newItems);
+        if (pushedOk) {
+          await db.items.bulkPut(newItems.map(it => ({ ...it, pendingSync: false })));
+        }
       }
       // Archive imported photos to permanent Supabase Storage in background
       void archivePhotosBatchViaApi(
@@ -526,12 +604,18 @@ export const App: React.FC = () => {
       purchaseDate: vnt.publishedDate || new Date().toISOString().split('T')[0],
       publishedDate: vnt.publishedDate,
       vintedId: vnt.id,
-      costExplicitlySet: false
+      costExplicitlySet: false,
+      pendingSync: true
     };
 
     await db.items.put(newItem);
     if (getSupabaseConfig().isConfigured) {
-      await cloudAddItem(newItem);
+      const cloudRes = await cloudAddItem(newItem);
+      if (cloudRes.success) {
+        await db.items.update(newItem.id, { pendingSync: false });
+      } else {
+        console.error('Supabase cloudAddItem failed during quick import:', cloudRes.error);
+      }
     }
     alert(`"${vnt.brand} - ${vnt.title}" importé dans le stock (coût d'achat à définir).`);
   };

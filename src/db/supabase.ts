@@ -69,7 +69,8 @@ function rowToItem(row: any): Item {
     photo: row.photo || '',
     purchaseDate: row.purchase_date || '',
     vintedId: row.vinted_id,
-    costExplicitlySet: finalPrice !== null
+    costExplicitlySet: finalPrice !== null,
+    pendingSync: false
   };
 }
 
@@ -181,15 +182,15 @@ export async function cloudUpdateItemPrice(itemId: string, newPrice: number | nu
   return true;
 }
 
-export async function cloudDeleteItem(itemId: string): Promise<boolean> {
+export async function cloudDeleteItem(itemId: string): Promise<{ success: boolean; error?: string }> {
   const client = getSupabaseClient();
-  if (!client) return false;
+  if (!client) return { success: false, error: 'Client Supabase non initialisé' };
   const { error } = await client.from('items').delete().eq('id', itemId);
   if (error) {
     console.error('Error deleting item from cloud:', error);
-    return false;
+    return { success: false, error: error.message };
   }
-  return true;
+  return { success: true };
 }
 
 export async function cloudFetchSales(): Promise<Sale[] | null> {
@@ -203,15 +204,15 @@ export async function cloudFetchSales(): Promise<Sale[] | null> {
   return (data || []).map(rowToSale);
 }
 
-export async function cloudAddSale(sale: Sale): Promise<boolean> {
+export async function cloudAddSale(sale: Sale): Promise<{ success: boolean; error?: string }> {
   const client = getSupabaseClient();
-  if (!client) return false;
-  const { error } = await client.from('sales').insert(saleToRow(sale));
+  if (!client) return { success: false, error: 'Client Supabase non initialisé' };
+  const { error } = await client.from('sales').upsert(saleToRow(sale));
   if (error) {
     console.error('Error recording sale in cloud:', error);
-    return false;
+    return { success: false, error: error.message };
   }
-  return true;
+  return { success: true };
 }
 
 export async function cloudFetchVintedCatalog(): Promise<VintedItem[] | null> {

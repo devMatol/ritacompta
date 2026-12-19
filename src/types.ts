@@ -12,6 +12,7 @@ export interface Item {
   publishedDate?: string;
   vintedId?: string;
   costExplicitlySet?: boolean;
+  pendingSync?: boolean;
 }
 
 export interface Sale {
