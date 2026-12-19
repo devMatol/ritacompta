@@ -73,49 +73,46 @@ const VINTED_DOMAINS = [
   'https://www.vinted.es'
 ];
 
-export async function scrapeLiveVinted(userId = '68815764') {
+function buildFetchUrl(targetUrl, scraperApiKey, sessionNumber) {
+  if (!scraperApiKey) return targetUrl;
+  return `https://api.scraperapi.com?api_key=${encodeURIComponent(scraperApiKey)}&url=${encodeURIComponent(targetUrl)}&keep_headers=true&session_number=${sessionNumber}&country_code=fr`;
+}
+
+async function runSingleSequence({ userId, baseUrl, scraperApiKey, attemptIndex }) {
   const userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  const domainLabel = baseUrl.replace('https://www.', '') + (scraperApiKey ? '+scraperapi' : '');
+  const memberUrl = `${baseUrl}/member/${userId}-nuzhdinari`;
+  const sessionNumber = Math.floor(Math.random() * 900000) + 100000;
+  const attemptErrors = [];
+  const cookieMap = new Map();
 
-  const allAttemptReasons = [];
-  let bestPartial = {
-    rawItems: [],
-    totalEntries: 0,
-    reason: null
-  };
-
-  for (let seqAttempt = 1; seqAttempt <= MAX_SEQUENCE_ATTEMPTS; seqAttempt++) {
-    const baseUrl = VINTED_DOMAINS[(seqAttempt - 1) % VINTED_DOMAINS.length];
-    const domainLabel = baseUrl.replace('https://www.', '');
-    const memberUrl = `${baseUrl}/member/${userId}-nuzhdinari`;
-    const attemptErrors = [];
-    const cookieMap = new Map();
-
-    // 1. Visit homepage to initialize basic session cookies
-    try {
-      const homeRes = await fetch(baseUrl, {
-        headers: {
-          'User-Agent': userAgent,
-          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-          'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
-          'Upgrade-Insecure-Requests': '1',
-          'Sec-Fetch-Dest': 'document',
-          'Sec-Fetch-Mode': 'navigate',
-          'Sec-Fetch-Site': 'none'
-        }
-      });
-      if (!homeRes.ok) {
-        attemptErrors.push(`home:HTTP ${homeRes.status}`);
-        console.warn(`[attempt ${seqAttempt} ${domainLabel}] Vinted home HTTP ${homeRes.status}`);
+  // 1. Visit homepage to initialize session cookies (and often access_token_web directly)
+  try {
+    const homeRes = await fetch(buildFetchUrl(baseUrl, scraperApiKey, sessionNumber), {
+      headers: {
+        'User-Agent': userAgent,
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+        'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
+        'Upgrade-Insecure-Requests': '1',
+        'Sec-Fetch-Dest': 'document',
+        'Sec-Fetch-Mode': 'navigate',
+        'Sec-Fetch-Site': 'none'
       }
-      collectSetCookies(homeRes, cookieMap);
-    } catch (e) {
-      attemptErrors.push(`home:network(${e.message || e})`);
-      console.warn(`[attempt ${seqAttempt} ${domainLabel}] Vinted home fetch warning:`, e);
+    });
+    if (!homeRes.ok) {
+      attemptErrors.push(`home:HTTP ${homeRes.status}`);
+      console.warn(`[attempt ${attemptIndex} ${domainLabel}] Vinted home HTTP ${homeRes.status}`);
     }
+    collectSetCookies(homeRes, cookieMap);
+  } catch (e) {
+    attemptErrors.push(`home:network(${e.message || e})`);
+    console.warn(`[attempt ${attemptIndex} ${domainLabel}] Vinted home fetch warning:`, e);
+  }
 
-    // 2. Visit member page to get fresh OAuth access_token_web
+  // 2. Visit member page ONLY if access_token_web was not already returned by homepage (saves latency & credits)
+  if (!cookieMap.has('access_token_web')) {
     try {
-      const memberRes = await fetch(memberUrl, {
+      const memberRes = await fetch(buildFetchUrl(memberUrl, scraperApiKey, sessionNumber), {
         headers: {
           'User-Agent': userAgent,
           'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
@@ -130,123 +127,189 @@ export async function scrapeLiveVinted(userId = '68815764') {
       });
       if (!memberRes.ok) {
         attemptErrors.push(`member:HTTP ${memberRes.status}`);
-        console.warn(`[attempt ${seqAttempt} ${domainLabel}] Vinted member HTTP ${memberRes.status}`);
+        console.warn(`[attempt ${attemptIndex} ${domainLabel}] Vinted member HTTP ${memberRes.status}`);
       }
       collectSetCookies(memberRes, cookieMap);
     } catch (e) {
       attemptErrors.push(`member:network(${e.message || e})`);
-      console.warn(`[attempt ${seqAttempt} ${domainLabel}] Vinted member fetch warning:`, e);
+      console.warn(`[attempt ${attemptIndex} ${domainLabel}] Vinted member fetch warning:`, e);
     }
+  }
 
-    const cookieHeader = Array.from(cookieMap.entries()).map(([k, v]) => `${k}=${v}`).join('; ');
-    const accessToken = cookieMap.get('access_token_web');
-    if (!accessToken) {
-      attemptErrors.push('member:no_access_token_web');
-      console.warn(`[attempt ${seqAttempt} ${domainLabel}] Vinted access_token_web missing from cookies`);
-    }
+  const cookieHeader = Array.from(cookieMap.entries()).map(([k, v]) => `${k}=${v}`).join('; ');
+  const accessToken = cookieMap.get('access_token_web');
+  if (!accessToken) {
+    attemptErrors.push('member:no_access_token_web');
+    console.warn(`[attempt ${attemptIndex} ${domainLabel}] Vinted access_token_web missing from cookies`);
+  }
 
-    // 3. Paginated wardrobe fetch with per_page=96 (max supported by Vinted)
-    let allRawItems = [];
-    let page = 1;
-    let totalPages = 1;
-    let totalEntries = 0;
-    let scrapeComplete = true;
+  const fetchWardrobePage = async (page) => {
+    let lastPageReason = 'unknown';
+    const maxRetries = scraperApiKey ? 2 : 3;
 
-    while (page <= totalPages && page <= 12) {
-      let pageSuccess = false;
-      let pageAttempt = 0;
-      let lastPageReason = 'unknown';
-
-      while (!pageSuccess && pageAttempt < 3) {
-        pageAttempt++;
-        try {
-          const apiRes = await fetch(`${baseUrl}/api/v2/wardrobe/${userId}/items?page=${page}&per_page=96`, {
-            headers: {
-              'User-Agent': userAgent,
-              'Accept': 'application/json, text/plain, */*',
-              'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
-              'Referer': memberUrl,
-              'Origin': baseUrl,
-              'Sec-Fetch-Dest': 'empty',
-              'Sec-Fetch-Mode': 'cors',
-              'Sec-Fetch-Site': 'same-origin',
-              'Cookie': cookieHeader,
-              ...(accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {})
-            }
-          });
-
-          if (!apiRes.ok) {
-            lastPageReason = `HTTP ${apiRes.status}`;
-            console.warn(`[attempt ${seqAttempt} ${domainLabel}] Vinted page ${page} retry ${pageAttempt} HTTP status: ${apiRes.status}`);
-            // On 401/403, retrying with the same stale cookies/token rarely helps; break to restart full sequence on next domain
-            if (apiRes.status === 401 || apiRes.status === 403) {
-              break;
-            }
-            await sleep(500 * pageAttempt);
-            continue;
+    for (let pageAttempt = 1; pageAttempt <= maxRetries; pageAttempt++) {
+      try {
+        const target = `${baseUrl}/api/v2/wardrobe/${userId}/items?page=${page}&per_page=96`;
+        const apiRes = await fetch(buildFetchUrl(target, scraperApiKey, sessionNumber), {
+          headers: {
+            'User-Agent': userAgent,
+            'Accept': 'application/json, text/plain, */*',
+            'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
+            'Referer': memberUrl,
+            'Origin': baseUrl,
+            'Sec-Fetch-Dest': 'empty',
+            'Sec-Fetch-Mode': 'cors',
+            'Sec-Fetch-Site': 'same-origin',
+            'Cookie': cookieHeader,
+            ...(accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {})
           }
+        });
 
-          const contentType = apiRes.headers.get('content-type') || '';
-          if (!contentType.includes('application/json')) {
-            lastPageReason = `non-JSON(${contentType || 'empty'})`;
-            console.warn(`[attempt ${seqAttempt} ${domainLabel}] Vinted page ${page} retry ${pageAttempt} returned non-JSON (${contentType})`);
-            await sleep(500 * pageAttempt);
-            continue;
+        if (!apiRes.ok) {
+          lastPageReason = `HTTP ${apiRes.status}`;
+          console.warn(`[attempt ${attemptIndex} ${domainLabel}] Vinted page ${page} retry ${pageAttempt} HTTP status: ${apiRes.status}`);
+          if (apiRes.status === 401 || apiRes.status === 403) {
+            break;
           }
-
-          const data = await apiRes.json();
-          const items = data.items || [];
-          if (data.pagination) {
-            totalPages = data.pagination.total_pages || totalPages;
-            totalEntries = data.pagination.total_entries || totalEntries;
-          }
-
-          allRawItems.push(...items);
-          pageSuccess = true;
-        } catch (e) {
-          lastPageReason = `network(${e.message || e})`;
-          console.warn(`[attempt ${seqAttempt} ${domainLabel}] Error on wardrobe page ${page} (retry ${pageAttempt}):`, e);
           await sleep(500 * pageAttempt);
+          continue;
+        }
+
+        const contentType = apiRes.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+          lastPageReason = `non-JSON(${contentType || 'empty'})`;
+          console.warn(`[attempt ${attemptIndex} ${domainLabel}] Vinted page ${page} retry ${pageAttempt} returned non-JSON (${contentType})`);
+          await sleep(500 * pageAttempt);
+          continue;
+        }
+
+        const data = await apiRes.json();
+        return { ok: true, items: data.items || [], pagination: data.pagination || null };
+      } catch (e) {
+        lastPageReason = `network(${e.message || e})`;
+        console.warn(`[attempt ${attemptIndex} ${domainLabel}] Error on wardrobe page ${page} (retry ${pageAttempt}):`, e);
+        await sleep(500 * pageAttempt);
+      }
+    }
+
+    return { ok: false, reason: lastPageReason, items: [], pagination: null };
+  };
+
+  // 3. Fetch page 1 first to discover total_pages and total_entries
+  const p1 = await fetchWardrobePage(1);
+  if (!p1.ok) {
+    attemptErrors.push(`page1:${p1.reason}`);
+    return {
+      rawItems: [],
+      totalEntries: 0,
+      isComplete: false,
+      summary: `attempt${attemptIndex}(${domainLabel})[${attemptErrors.join(', ')}]`
+    };
+  }
+
+  const allRawItems = [...p1.items];
+  const totalPages = Math.min(p1.pagination?.total_pages || 1, 12);
+  const totalEntries = p1.pagination?.total_entries || allRawItems.length;
+  let scrapeComplete = true;
+
+  // 4. Fetch remaining pages (in parallel when using ScraperAPI to stay fast within serverless timeout)
+  if (totalPages > 1) {
+    const remainingPages = [];
+    for (let p = 2; p <= totalPages; p++) remainingPages.push(p);
+
+    if (scraperApiKey) {
+      const results = await Promise.all(remainingPages.map(p => fetchWardrobePage(p)));
+      results.forEach((res, idx) => {
+        if (res.ok) {
+          allRawItems.push(...res.items);
+        } else {
+          scrapeComplete = false;
+          attemptErrors.push(`page${remainingPages[idx]}:${res.reason}`);
+        }
+      });
+    } else {
+      for (const p of remainingPages) {
+        await sleep(200);
+        const res = await fetchWardrobePage(p);
+        if (res.ok) {
+          allRawItems.push(...res.items);
+        } else {
+          scrapeComplete = false;
+          attemptErrors.push(`page${p}:${res.reason}`);
+          break;
         }
       }
-
-      if (!pageSuccess) {
-        scrapeComplete = false;
-        attemptErrors.push(`page${page}:${lastPageReason}`);
-        console.error(`[attempt ${seqAttempt} ${domainLabel}] Page ${page} failed: ${lastPageReason}`);
-        break;
-      }
-
-      page++;
-      await sleep(200);
     }
+  }
 
-    const isComplete = allRawItems.length > 0 && scrapeComplete && (totalEntries === 0 || allRawItems.length >= totalEntries);
-    if (isComplete) {
-      const formatted = formatRawItems(allRawItems);
+  const isComplete = allRawItems.length > 0 && scrapeComplete && (totalEntries === 0 || allRawItems.length >= totalEntries);
+  return {
+    rawItems: allRawItems,
+    totalEntries,
+    isComplete,
+    summary: isComplete
+      ? null
+      : `attempt${attemptIndex}(${domainLabel})[${attemptErrors.join(', ') || `incomplete:${allRawItems.length}/${totalEntries}`}]`
+  };
+}
+
+export async function scrapeLiveVinted(userId = '68815764') {
+  const scraperApiKey = (process.env.SCRAPER_API_KEY || '').trim();
+
+  // Execution plan:
+  // - If SCRAPER_API_KEY is set: 1 fast direct try on vinted.fr (0 credits), then up to 2 attempts via ScraperAPI.
+  // - Otherwise: 3 direct attempts rotating EU domains (vinted.fr, vinted.be, vinted.es).
+  const plan = scraperApiKey
+    ? [
+        { baseUrl: 'https://www.vinted.fr', scraperApiKey: '' },
+        { baseUrl: 'https://www.vinted.fr', scraperApiKey },
+        { baseUrl: 'https://www.vinted.fr', scraperApiKey }
+      ]
+    : VINTED_DOMAINS.slice(0, MAX_SEQUENCE_ATTEMPTS).map(baseUrl => ({ baseUrl, scraperApiKey: '' }));
+
+  const allAttemptReasons = [];
+  let bestPartial = {
+    rawItems: [],
+    totalEntries: 0,
+    reason: null
+  };
+
+  for (let i = 0; i < plan.length; i++) {
+    const seqAttempt = i + 1;
+    const { baseUrl, scraperApiKey: stepKey } = plan[i];
+    const result = await runSingleSequence({
+      userId,
+      baseUrl,
+      scraperApiKey: stepKey,
+      attemptIndex: seqAttempt
+    });
+
+    if (result.isComplete) {
+      const formatted = formatRawItems(result.rawItems);
       return {
         items: formatted,
         source: 'live',
         isComplete: true,
-        totalEntries: totalEntries || formatted.length,
+        totalEntries: result.totalEntries || formatted.length,
         reason: null
       };
     }
 
-    const attemptSummary = `attempt${seqAttempt}(${domainLabel})[${attemptErrors.join(', ') || `incomplete:${allRawItems.length}/${totalEntries}`}]`;
-    allAttemptReasons.push(attemptSummary);
+    if (result.summary) {
+      allAttemptReasons.push(result.summary);
+    }
 
-    if (allRawItems.length > bestPartial.rawItems.length) {
+    if (result.rawItems.length > bestPartial.rawItems.length) {
       bestPartial = {
-        rawItems: allRawItems,
-        totalEntries,
-        reason: attemptSummary
+        rawItems: result.rawItems,
+        totalEntries: result.totalEntries,
+        reason: result.summary
       };
     }
 
-    if (seqAttempt < MAX_SEQUENCE_ATTEMPTS) {
-      const backoffMs = 800 * seqAttempt;
-      console.warn(`Vinted full sequence attempt ${seqAttempt} failed (${attemptSummary}). Retrying in ${backoffMs}ms...`);
+    if (seqAttempt < plan.length) {
+      const backoffMs = stepKey ? 1000 : 400;
+      console.warn(`Vinted sequence attempt ${seqAttempt} failed (${result.summary}). Retrying in ${backoffMs}ms...`);
       await sleep(backoffMs);
     }
   }

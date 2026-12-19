@@ -1,5 +1,13 @@
 {
   "regions": ["cdg1"],
+  "functions": {
+    "api/vinted-sync.js": {
+      "maxDuration": 60
+    },
+    "api/archive-photo.js": {
+      "maxDuration": 60
+    }
+  },
   "headers": [
     {
       "source": "/sw.js",
