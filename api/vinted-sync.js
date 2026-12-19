@@ -3,139 +3,42 @@ import { createClient } from '@supabase/supabase-js';
 const SUPABASE_URL = process.env.VITE_SUPABASE_URL || 'https://sxyygtonjhywltoieegd.supabase.co';
 const SUPABASE_KEY = process.env.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InN4eXlndG9uamh5d2x0b2llZWdkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI5NTA5ODIsImV4cCI6MjEwODUyNjk4Mn0.UW4Q-5s_ejiAUiPDvFP-a14P5-Jv-BYudOK8mdNH754';
 
-const client = createClient(SUPABASE_URL, SUPABASE_KEY);
+let _client = null;
+function getClient() {
+  if (!_client) {
+    const options = typeof globalThis.WebSocket === 'undefined'
+      ? { realtime: { transport: class NoopWebSocket {} } }
+      : {};
+    _client = createClient(SUPABASE_URL, SUPABASE_KEY, options);
+  }
+  return _client;
+}
 
-// In-memory cache to prevent hammering Vinted within seconds
+// In-memory cache to prevent hammering Vinted within seconds (only complete live scrapes)
 let cache = {
   timestamp: 0,
-  data: null
+  data: null,
+  totalEntries: 0,
+  isComplete: false
 };
 
-export async function scrapeLiveVinted(userId = '68815764') {
-  const userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
-  
-  // 1. Visit homepage to initialize basic session cookies
-  const cookieMap = new Map();
-  try {
-    const homeRes = await fetch('https://www.vinted.fr', {
-      headers: {
-        'User-Agent': userAgent,
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'fr-FR,fr;q=0.9'
-      }
-    });
-    const homeCookies = homeRes.headers.getSetCookie ? homeRes.headers.getSetCookie() : [];
-    homeCookies.forEach(c => {
-      const [part] = c.split(';');
-      const [k, ...v] = part.split('=');
-      if (k && v.length > 0) cookieMap.set(k.trim(), v.join('='));
-    });
-  } catch (e) {
-    console.warn('Vinted home fetch warning:', e);
-  }
+const MAX_SEQUENCE_ATTEMPTS = 3;
 
-  // 2. Visit member page to get fresh OAuth access_token_web
-  const memberUrl = `https://www.vinted.fr/member/${userId}-nuzhdinari`;
-  const memberRes = await fetch(memberUrl, {
-    headers: {
-      'User-Agent': userAgent,
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      'Accept-Language': 'fr-FR,fr;q=0.9',
-      'Cookie': Array.from(cookieMap.entries()).map(([k, v]) => `${k}=${v}`).join('; ')
-    }
-  });
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
 
-  const memberCookies = memberRes.headers.getSetCookie ? memberRes.headers.getSetCookie() : [];
-  memberCookies.forEach(c => {
+function collectSetCookies(res, cookieMap) {
+  const cookies = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
+  cookies.forEach(c => {
     const [part] = c.split(';');
     const [k, ...v] = part.split('=');
     if (k && v.length > 0) cookieMap.set(k.trim(), v.join('='));
   });
+}
 
-  const cookieHeader = Array.from(cookieMap.entries()).map(([k, v]) => `${k}=${v}`).join('; ');
-  const accessToken = cookieMap.get('access_token_web');
-
-  // 3. Paginated wardrobe fetch with per_page=96 (max supported by Vinted)
-  // This drastically reduces HTTP calls (e.g. 2 requests for 183 items instead of 10)
-  let allRawItems = [];
-  let page = 1;
-  let totalPages = 1;
-  let totalEntries = 0;
-  let scrapeComplete = true;
-
-  while (page <= totalPages && page <= 12) {
-    let success = false;
-    let attempts = 0;
-
-    while (!success && attempts < 3) {
-      attempts++;
-      try {
-        const apiRes = await fetch(`https://www.vinted.fr/api/v2/wardrobe/${userId}/items?page=${page}&per_page=96`, {
-          headers: {
-            'User-Agent': userAgent,
-            'Accept': 'application/json, text/plain, */*',
-            'Accept-Language': 'fr-FR,fr;q=0.9',
-            'Referer': memberUrl,
-            'Cookie': cookieHeader,
-            ...(accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {})
-          }
-        });
-
-        if (!apiRes.ok) {
-          console.warn(`Vinted page ${page} attempt ${attempts} HTTP status: ${apiRes.status}`);
-          await new Promise(r => setTimeout(r, 600 * attempts));
-          continue;
-        }
-
-        const contentType = apiRes.headers.get('content-type') || '';
-        if (!contentType.includes('application/json')) {
-          console.warn(`Vinted page ${page} attempt ${attempts} returned non-JSON`);
-          await new Promise(r => setTimeout(r, 600 * attempts));
-          continue;
-        }
-
-        const data = await apiRes.json();
-        const items = data.items || [];
-        if (data.pagination) {
-          totalPages = data.pagination.total_pages || totalPages;
-          totalEntries = data.pagination.total_entries || totalEntries;
-        }
-
-        allRawItems.push(...items);
-        success = true;
-      } catch (e) {
-        console.warn(`Error on wardrobe page ${page} (attempt ${attempts}):`, e);
-        await new Promise(r => setTimeout(r, 600 * attempts));
-      }
-    }
-
-    if (!success) {
-      scrapeComplete = false;
-      console.error(`Page ${page} could not be loaded after 3 retries.`);
-      break;
-    }
-
-    page++;
-    await new Promise(r => setTimeout(r, 200));
-  }
-
-  // Fallback to Supabase if live fetch returned nothing at all
-  if (allRawItems.length === 0) {
-    const { data: dbItems } = await client.from('vinted_catalog').select('*');
-    if (dbItems && dbItems.length > 0) {
-      return {
-        items: dbItems.map(d => ({
-          ...d,
-          publishedDate: d.published_date || d.publishedDate || '2026-09-01'
-        })),
-        isComplete: false
-      };
-    }
-    throw new Error('No items returned from Vinted API and DB fallback empty');
-  }
-
-  // 4. Format items
-  const formatted = allRawItems.map(i => {
+function formatRawItems(rawItems) {
+  return rawItems.map(i => {
     let priceNum = 20;
     if (i.price && typeof i.price === 'object') {
       priceNum = parseFloat(i.price.amount) || 20;
@@ -162,10 +65,199 @@ export async function scrapeLiveVinted(userId = '68815764') {
       publishedDate: pubDate
     };
   });
+}
+
+export async function scrapeLiveVinted(userId = '68815764') {
+  const userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+  const memberUrl = `https://www.vinted.fr/member/${userId}-nuzhdinari`;
+
+  const allAttemptReasons = [];
+  let bestPartial = {
+    rawItems: [],
+    totalEntries: 0,
+    reason: null
+  };
+
+  for (let seqAttempt = 1; seqAttempt <= MAX_SEQUENCE_ATTEMPTS; seqAttempt++) {
+    const attemptErrors = [];
+    const cookieMap = new Map();
+
+    // 1. Visit homepage to initialize basic session cookies
+    try {
+      const homeRes = await fetch('https://www.vinted.fr', {
+        headers: {
+          'User-Agent': userAgent,
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'fr-FR,fr;q=0.9'
+        }
+      });
+      if (!homeRes.ok) {
+        attemptErrors.push(`home:HTTP ${homeRes.status}`);
+        console.warn(`[attempt ${seqAttempt}] Vinted home HTTP ${homeRes.status}`);
+      }
+      collectSetCookies(homeRes, cookieMap);
+    } catch (e) {
+      attemptErrors.push(`home:network(${e.message || e})`);
+      console.warn(`[attempt ${seqAttempt}] Vinted home fetch warning:`, e);
+    }
+
+    // 2. Visit member page to get fresh OAuth access_token_web
+    try {
+      const memberRes = await fetch(memberUrl, {
+        headers: {
+          'User-Agent': userAgent,
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'fr-FR,fr;q=0.9',
+          'Cookie': Array.from(cookieMap.entries()).map(([k, v]) => `${k}=${v}`).join('; ')
+        }
+      });
+      if (!memberRes.ok) {
+        attemptErrors.push(`member:HTTP ${memberRes.status}`);
+        console.warn(`[attempt ${seqAttempt}] Vinted member HTTP ${memberRes.status}`);
+      }
+      collectSetCookies(memberRes, cookieMap);
+    } catch (e) {
+      attemptErrors.push(`member:network(${e.message || e})`);
+      console.warn(`[attempt ${seqAttempt}] Vinted member fetch warning:`, e);
+    }
+
+    const cookieHeader = Array.from(cookieMap.entries()).map(([k, v]) => `${k}=${v}`).join('; ');
+    const accessToken = cookieMap.get('access_token_web');
+    if (!accessToken) {
+      attemptErrors.push('member:no_access_token_web');
+      console.warn(`[attempt ${seqAttempt}] Vinted access_token_web missing from cookies`);
+    }
+
+    // 3. Paginated wardrobe fetch with per_page=96 (max supported by Vinted)
+    let allRawItems = [];
+    let page = 1;
+    let totalPages = 1;
+    let totalEntries = 0;
+    let scrapeComplete = true;
+
+    while (page <= totalPages && page <= 12) {
+      let pageSuccess = false;
+      let pageAttempt = 0;
+      let lastPageReason = 'unknown';
+
+      while (!pageSuccess && pageAttempt < 3) {
+        pageAttempt++;
+        try {
+          const apiRes = await fetch(`https://www.vinted.fr/api/v2/wardrobe/${userId}/items?page=${page}&per_page=96`, {
+            headers: {
+              'User-Agent': userAgent,
+              'Accept': 'application/json, text/plain, */*',
+              'Accept-Language': 'fr-FR,fr;q=0.9',
+              'Referer': memberUrl,
+              'Cookie': cookieHeader,
+              ...(accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {})
+            }
+          });
+
+          if (!apiRes.ok) {
+            lastPageReason = `HTTP ${apiRes.status}`;
+            console.warn(`[attempt ${seqAttempt}] Vinted page ${page} retry ${pageAttempt} HTTP status: ${apiRes.status}`);
+            // On 401/403, retrying with the same stale cookies/token rarely helps; break to restart full sequence
+            if (apiRes.status === 401 || apiRes.status === 403) {
+              break;
+            }
+            await sleep(500 * pageAttempt);
+            continue;
+          }
+
+          const contentType = apiRes.headers.get('content-type') || '';
+          if (!contentType.includes('application/json')) {
+            lastPageReason = `non-JSON(${contentType || 'empty'})`;
+            console.warn(`[attempt ${seqAttempt}] Vinted page ${page} retry ${pageAttempt} returned non-JSON (${contentType})`);
+            await sleep(500 * pageAttempt);
+            continue;
+          }
+
+          const data = await apiRes.json();
+          const items = data.items || [];
+          if (data.pagination) {
+            totalPages = data.pagination.total_pages || totalPages;
+            totalEntries = data.pagination.total_entries || totalEntries;
+          }
+
+          allRawItems.push(...items);
+          pageSuccess = true;
+        } catch (e) {
+          lastPageReason = `network(${e.message || e})`;
+          console.warn(`[attempt ${seqAttempt}] Error on wardrobe page ${page} (retry ${pageAttempt}):`, e);
+          await sleep(500 * pageAttempt);
+        }
+      }
+
+      if (!pageSuccess) {
+        scrapeComplete = false;
+        attemptErrors.push(`page${page}:${lastPageReason}`);
+        console.error(`[attempt ${seqAttempt}] Page ${page} failed: ${lastPageReason}`);
+        break;
+      }
+
+      page++;
+      await sleep(200);
+    }
+
+    const isComplete = allRawItems.length > 0 && scrapeComplete && (totalEntries === 0 || allRawItems.length >= totalEntries);
+    if (isComplete) {
+      const formatted = formatRawItems(allRawItems);
+      return {
+        items: formatted,
+        source: 'live',
+        isComplete: true,
+        totalEntries: totalEntries || formatted.length,
+        reason: null
+      };
+    }
+
+    const attemptSummary = `attempt${seqAttempt}[${attemptErrors.join(', ') || `incomplete:${allRawItems.length}/${totalEntries}`}]`;
+    allAttemptReasons.push(attemptSummary);
+
+    if (allRawItems.length > bestPartial.rawItems.length) {
+      bestPartial = {
+        rawItems: allRawItems,
+        totalEntries,
+        reason: attemptSummary
+      };
+    }
+
+    if (seqAttempt < MAX_SEQUENCE_ATTEMPTS) {
+      const backoffMs = 800 * seqAttempt;
+      console.warn(`Vinted full sequence attempt ${seqAttempt} failed (${attemptSummary}). Retrying in ${backoffMs}ms...`);
+      await sleep(backoffMs);
+    }
+  }
+
+  // If at least one attempt returned partial live items, return them marked incomplete (never clear local DB on partial)
+  if (bestPartial.rawItems.length > 0) {
+    const formatted = formatRawItems(bestPartial.rawItems);
+    return {
+      items: formatted,
+      source: 'live',
+      isComplete: false,
+      totalEntries: bestPartial.totalEntries || formatted.length,
+      reason: allAttemptReasons.join(' | ')
+    };
+  }
+
+  // Fallback to Supabase if all 3 live sequence attempts returned nothing
+  const { data: dbItems, error: dbError } = await getClient().from('vinted_catalog').select('*');
+  if (dbError) {
+    console.error('Supabase vinted_catalog fallback select error:', dbError);
+  }
+  const fallbackItems = (dbItems || []).map(d => ({
+    ...d,
+    publishedDate: d.published_date || d.publishedDate || '2026-09-01'
+  }));
 
   return {
-    items: formatted,
-    isComplete: scrapeComplete && (totalEntries === 0 || formatted.length >= totalEntries)
+    items: fallbackItems,
+    source: 'db_fallback',
+    isComplete: false,
+    totalEntries: fallbackItems.length,
+    reason: allAttemptReasons.join(' | ') || 'No items returned from Vinted API'
   };
 }
 
@@ -182,75 +274,121 @@ export default async function handler(req, res) {
   const userId = req.query?.user_id || '68815764';
   const force = req.query?.force === 'true' || req.query?.force === '1';
 
-  // Return cached result if fetched less than 30s ago (unless force=true)
+  // Return cached result only if it was a complete live scrape fetched less than 30s ago (unless force=true)
   const now = Date.now();
-  if (!force && cache.data && (now - cache.timestamp < 30000)) {
+  if (!force && cache.data && cache.isComplete && (now - cache.timestamp < 30000)) {
     return res.status(200).json({
       success: true,
+      stale: false,
+      source: 'live',
+      isComplete: true,
+      totalEntries: cache.totalEntries,
       count: cache.data.length,
       cached: true,
+      reason: null,
       items: cache.data
     });
   }
 
   try {
-    const { items: formatted, isComplete } = await scrapeLiveVinted(userId);
+    const { items: formatted, source, isComplete, totalEntries, reason } = await scrapeLiveVinted(userId);
 
-    // Save to cache
-    cache = {
-      timestamp: now,
-      data: formatted
-    };
+    // Only cache complete live scrapes
+    if (source === 'live' && isComplete) {
+      cache = {
+        timestamp: now,
+        data: formatted,
+        totalEntries,
+        isComplete: true
+      };
+    }
 
-    // Synchronize Supabase vinted_catalog table
-    try {
-      const liveIds = new Set(formatted.map(f => f.id));
-      
-      // CRITICAL SAFETY CHECK:
-      // Only delete items from Supabase if the scrape was 100% complete.
-      // If the scrape was partial (e.g. network hiccup on page 2), NEVER delete items!
-      if (isComplete) {
-        const { data: currentRows } = await client.from('vinted_catalog').select('id');
-        if (currentRows && currentRows.length > 0) {
-          const removedIds = currentRows.filter(r => !liveIds.has(String(r.id))).map(r => r.id);
-          if (removedIds.length > 0) {
-            await client.from('vinted_catalog').delete().in('id', removedIds);
+    // Only synchronize Supabase vinted_catalog when we actually got live items from Vinted
+    if (source === 'live' && formatted.length > 0) {
+      try {
+        const liveIds = new Set(formatted.map(f => f.id));
+
+        // CRITICAL SAFETY CHECK:
+        // Only delete items from Supabase if the live scrape was 100% complete.
+        // If the scrape was partial (e.g. network hiccup on page 2), NEVER delete items!
+        if (isComplete) {
+          const { data: currentRows, error: selectError } = await getClient().from('vinted_catalog').select('id');
+          if (selectError) {
+            console.error('Supabase vinted_catalog select error:', selectError);
+          } else if (currentRows && currentRows.length > 0) {
+            const removedIds = currentRows.filter(r => !liveIds.has(String(r.id))).map(r => r.id);
+            if (removedIds.length > 0) {
+              const { error: deleteError } = await getClient().from('vinted_catalog').delete().in('id', removedIds);
+              if (deleteError) {
+                console.error('Supabase vinted_catalog delete error:', deleteError);
+              }
+            }
           }
         }
-      }
 
-      // Upsert fresh items
-      const rowsToUpsert = formatted.map(f => ({
-        id: f.id,
-        title: f.title,
-        brand: f.brand,
-        condition: f.condition,
-        size: f.size,
-        price: f.price,
-        photo: f.photo,
-        url: f.url
-      }));
-      
-      // Upsert in batches of 50 to avoid payload size issues
-      for (let i = 0; i < rowsToUpsert.length; i += 50) {
-        const batch = rowsToUpsert.slice(i, i + 50);
-        await client.from('vinted_catalog').upsert(batch);
+        // Upsert fresh items
+        const rowsToUpsert = formatted.map(f => ({
+          id: f.id,
+          title: f.title,
+          brand: f.brand,
+          condition: f.condition,
+          size: f.size,
+          price: f.price,
+          photo: f.photo,
+          url: f.url
+        }));
+
+        // Upsert in batches of 50 to avoid payload size issues
+        for (let i = 0; i < rowsToUpsert.length; i += 50) {
+          const batch = rowsToUpsert.slice(i, i + 50);
+          const { error: upsertError } = await getClient().from('vinted_catalog').upsert(batch);
+          if (upsertError) {
+            console.error(`Supabase vinted_catalog upsert error (batch ${Math.floor(i / 50) + 1}):`, upsertError);
+          }
+        }
+      } catch (dbErr) {
+        console.error('Supabase sync exception in vinted-sync:', dbErr);
       }
-    } catch (dbErr) {
-      console.warn('Supabase sync warning in vinted-sync:', dbErr);
+    }
+
+    if (source === 'db_fallback') {
+      return res.status(200).json({
+        success: false,
+        stale: true,
+        source: 'db_fallback',
+        isComplete: false,
+        totalEntries,
+        count: formatted.length,
+        cached: false,
+        reason,
+        items: formatted
+      });
     }
 
     return res.status(200).json({
       success: true,
+      stale: false,
+      source: 'live',
+      isComplete,
+      totalEntries,
       count: formatted.length,
       cached: false,
+      reason: reason || null,
       items: formatted
     });
   } catch (error) {
     console.error('Error in vinted-sync handler:', error);
     return res.status(500).json({
       success: false,
-      error: String(error)
+      stale: true,
+      source: 'db_fallback',
+      isComplete: false,
+      totalEntries: 0,
+      count: 0,
+      cached: false,
+      reason: String(error),
+      error: String(error),
+      items: []
     });
   }
 }

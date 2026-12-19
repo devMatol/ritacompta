@@ -1,15 +1,18 @@
 import React, { useState, useMemo } from 'react';
 import { Item, Sale, VintedItem } from '../types';
+import { VintedSyncResult } from '../db';
 import { isSameVintedItem, isVintedItemImported } from '../services/matching';
 import { formatEur } from '../services/format';
 import { PieceDetailModal, PieceDetailMode } from './PieceDetailModal';
 import { ExternalLink, Search, RefreshCw, Plus, Package, Sparkles, AlertTriangle, Trash2, CheckCircle2 } from 'lucide-react';
 
+const LAST_LIVE_SYNC_KEY = 'kozha_last_live_vinted_sync';
+
 interface VintedReconciliationTabProps {
   items: Item[];
   sales?: Sale[];
   vintedCatalog: VintedItem[];
-  onReloadRealDressing: (force?: boolean) => Promise<any>;
+  onReloadRealDressing: (force?: boolean) => Promise<VintedSyncResult>;
   onBulkImportAll: () => Promise<void>;
   onQuickAddVintedToCompta: (vintedItem: VintedItem) => void;
   onOpenSaleModal?: (item: Item, suggestedPrice?: number, channel?: string) => void;
@@ -29,10 +32,32 @@ export const VintedReconciliationTab: React.FC<VintedReconciliationTabProps> = (
   const [search, setSearch] = useState('');
   const [isSyncing, setIsSyncing] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
-  const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [syncStatus, setSyncStatus] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [lastLiveSync, setLastLiveSync] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(LAST_LIVE_SYNC_KEY);
+    } catch {
+      return null;
+    }
+  });
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [selectedDetailItem, setSelectedDetailItem] = useState<Item | VintedItem | null>(null);
   const [detailMode, setDetailMode] = useState<PieceDetailMode>('vinted_missing');
+
+  const formattedLastSync = useMemo(() => {
+    if (!lastLiveSync) return null;
+    const d = new Date(lastLiveSync);
+    if (isNaN(d.getTime())) return null;
+    const now = new Date();
+    const isToday =
+      d.getDate() === now.getDate() &&
+      d.getMonth() === now.getMonth() &&
+      d.getFullYear() === now.getFullYear();
+    const timeStr = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+    if (isToday) return `aujourd'hui à ${timeStr}`;
+    const dateStr = d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' });
+    return `le ${dateStr} à ${timeStr}`;
+  }, [lastLiveSync]);
 
   // 1. Stock items that are NO LONGER present on Vinted (SOLDS / MISSING on Vinted)
   const soldOrMissingOnVinted = useMemo(() => {
@@ -57,15 +82,31 @@ export const VintedReconciliationTab: React.FC<VintedReconciliationTabProps> = (
 
   const handleRefresh = async () => {
     setIsSyncing(true);
-    setSyncMessage(null);
+    setSyncStatus(null);
     try {
       const result = await onReloadRealDressing(true);
-      const count = Array.isArray(result) ? result.length : vintedCatalog.length;
-      setSyncMessage(`Dressing actualisé (${count} pièces)`);
-      setTimeout(() => setSyncMessage(null), 4000);
+      const syncedItems = Array.isArray(result?.items) ? result.items : vintedCatalog;
+      const count = syncedItems.length;
+      const newCount = syncedItems.filter(vnt => !isVintedItemImported(vnt, items, sales)).length;
+      const nowIso = new Date().toISOString();
+      try {
+        localStorage.setItem(LAST_LIVE_SYNC_KEY, nowIso);
+      } catch {
+        // ignore storage errors
+      }
+      setLastLiveSync(nowIso);
+      setSyncStatus({
+        type: 'success',
+        text: `Dressing actualisé : ${count} pièces, ${newCount} nouvelles`
+      });
+      setTimeout(() => setSyncStatus(null), 6000);
     } catch (e) {
-      setSyncMessage('Erreur lors du reload');
-      setTimeout(() => setSyncMessage(null), 4000);
+      console.error('Vinted live refresh failed:', e);
+      setSyncStatus({
+        type: 'error',
+        text: "Vinted n'a pas répondu, catalogue non mis à jour, réessaie dans 1 min"
+      });
+      setTimeout(() => setSyncStatus(null), 8000);
     } finally {
       setIsSyncing(false);
     }
@@ -131,14 +172,25 @@ export const VintedReconciliationTab: React.FC<VintedReconciliationTabProps> = (
           </div>
           <p className="text-xs text-secondary mt-1">
             Réconciliation automatique entre le dressing Vinted ({vintedCatalog.length} pièces) et le stock comptable.
+            {formattedLastSync && (
+              <span className="ml-2 text-tertiary">
+                · Dernière synchro live : {formattedLastSync}
+              </span>
+            )}
           </p>
         </div>
 
         {/* Action Buttons */}
         <div className="flex items-center gap-2 self-start sm:self-auto flex-wrap">
-          {syncMessage && (
-            <span className="text-xs text-menthe font-medium px-2.5 py-1 rounded-full bg-[rgba(127,227,181,0.12)] border border-menthe/25 animate-fade-in">
-              {syncMessage}
+          {syncStatus && (
+            <span
+              className={`text-xs font-medium px-2.5 py-1 rounded-full animate-fade-in ${
+                syncStatus.type === 'error'
+                  ? 'text-red-400 bg-red-500/15 border border-red-500/30'
+                  : 'text-menthe bg-[rgba(127,227,181,0.12)] border border-menthe/25'
+              }`}
+            >
+              {syncStatus.text}
             </span>
           )}
 

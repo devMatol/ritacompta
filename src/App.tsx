@@ -145,18 +145,22 @@ export const App: React.FC = () => {
         }
       }
 
-      // 3. Fetch remote Vinted catalog
+      // 3. Fetch remote Vinted catalog (never overwrite local catalog with a smaller remote snapshot)
       const remoteCatalog = await cloudFetchVintedCatalog();
+      const localCatalog = await db.vintedCatalog.toArray();
       if (remoteCatalog && remoteCatalog.length > 0) {
-        await db.transaction('rw', db.vintedCatalog, async () => {
-          await db.vintedCatalog.clear();
-          await db.vintedCatalog.bulkPut(remoteCatalog);
-        });
-      } else {
-        const localCatalog = await db.vintedCatalog.toArray();
-        if (localCatalog.length > 0) {
-          await cloudSeedVintedCatalog(localCatalog);
+        if (remoteCatalog.length >= localCatalog.length) {
+          await db.transaction('rw', db.vintedCatalog, async () => {
+            await db.vintedCatalog.clear();
+            await db.vintedCatalog.bulkPut(remoteCatalog);
+          });
+        } else {
+          console.warn(
+            `Cloud Vinted catalog skipped (${remoteCatalog.length} items) because local catalog has more items (${localCatalog.length}).`
+          );
         }
+      } else if (localCatalog.length > 0) {
+        await cloudSeedVintedCatalog(localCatalog);
       }
     } catch (e) {
       console.error('Error during cloud sync:', e);

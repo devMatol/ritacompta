@@ -1,7 +1,15 @@
 import Dexie, { type Table } from 'dexie';
 import { Item, Sale, VintedItem } from '../types';
 import { guessCategory } from '../services/matching';
-import { getSupabaseConfig, cloudFetchVintedCatalog } from './supabase';
+import { getSupabaseConfig } from './supabase';
+
+export interface VintedSyncResult {
+  items: VintedItem[];
+  source: 'live';
+  isComplete: boolean;
+  totalEntries: number;
+  reason?: string | null;
+}
 
 export class KozhaDatabase extends Dexie {
   items!: Table<Item, string>;
@@ -21,54 +29,53 @@ export class KozhaDatabase extends Dexie {
 export const db = new KozhaDatabase();
 
 // Load verified live items from Rita's Vinted wardrobe into vintedCatalog
-export async function loadRealVintedDressing(force = false): Promise<VintedItem[]> {
+export async function loadRealVintedDressing(force = false): Promise<VintedSyncResult> {
+  const url = force ? `/api/vinted-sync?force=true&t=${Date.now()}` : `/api/vinted-sync?t=${Date.now()}`;
+
+  let liveRes: Response;
   try {
-    // 1. First, attempt to call the live Vinted sync API (/api/vinted-sync)
-    try {
-      const url = force ? `/api/vinted-sync?force=true&t=${Date.now()}` : `/api/vinted-sync?t=${Date.now()}`;
-      const liveRes = await fetch(url);
-      if (liveRes.ok) {
-        const json = await liveRes.json();
-        if (json.success && Array.isArray(json.items) && json.items.length > 0) {
-          const liveItems: VintedItem[] = json.items;
-          await db.transaction('rw', db.vintedCatalog, async () => {
-            await db.vintedCatalog.clear();
-            await db.vintedCatalog.bulkPut(liveItems);
-          });
-          console.log(`Live Vinted sync complete: ${liveItems.length} items loaded directly from Vinted.`);
-          return liveItems;
-        }
-      }
-    } catch (apiErr) {
-      console.warn('Live API sync failed, falling back to Supabase/JSON:', apiErr);
-    }
+    liveRes = await fetch(url);
+  } catch (networkErr: any) {
+    throw new Error(`Impossible de joindre l'API Vinted (${networkErr?.message || 'erreur réseau'})`);
+  }
 
-    // 2. Fallback: Try pulling live catalog from Supabase cloud
-    if (getSupabaseConfig().isConfigured) {
-      const cloudCatalog = await cloudFetchVintedCatalog();
-      if (cloudCatalog && cloudCatalog.length > 0) {
-        await db.transaction('rw', db.vintedCatalog, async () => {
-          await db.vintedCatalog.clear();
-          await db.vintedCatalog.bulkPut(cloudCatalog);
-        });
-        return cloudCatalog;
-      }
-    }
+  let json: any = null;
+  try {
+    json = await liveRes.json();
+  } catch {
+    throw new Error(`Réponse invalide de l'API Vinted (HTTP ${liveRes.status})`);
+  }
 
-    // 3. Fallback to public JSON
-    const res = await fetch(`/rita_vinted_dressing.json?t=${Date.now()}`);
-    if (!res.ok) return [];
-    const items: VintedItem[] = await res.json();
-    
+  if (!liveRes.ok || json?.source !== 'live' || !json?.success || !Array.isArray(json?.items) || json.items.length === 0) {
+    const reason = json?.reason || json?.error || `HTTP ${liveRes.status}`;
+    throw new Error(`Synchro Vinted impossible : ${reason}`);
+  }
+
+  const liveItems: VintedItem[] = json.items;
+  const isComplete = Boolean(json.isComplete);
+  const totalEntries = typeof json.totalEntries === 'number' ? json.totalEntries : liveItems.length;
+
+  if (isComplete) {
     await db.transaction('rw', db.vintedCatalog, async () => {
       await db.vintedCatalog.clear();
-      await db.vintedCatalog.bulkPut(items);
+      await db.vintedCatalog.bulkPut(liveItems);
     });
-    return items;
-  } catch (err) {
-    console.error('Error loading Vinted wardrobe:', err);
-    return [];
+    console.log(`Live Vinted sync complete: ${liveItems.length} items loaded directly from Vinted.`);
+  } else {
+    await db.transaction('rw', db.vintedCatalog, async () => {
+      await db.vintedCatalog.bulkPut(liveItems);
+    });
+    console.warn(`Live Vinted sync partial (${liveItems.length}/${totalEntries}): merged without clearing local catalog.`);
   }
+
+  const updatedCatalog = await db.vintedCatalog.toArray();
+  return {
+    items: updatedCatalog,
+    source: 'live',
+    isComplete,
+    totalEntries,
+    reason: json.reason ?? null
+  };
 }
 
 // Automatically populate the active inventory with Rita's 120 items if empty
@@ -114,7 +121,11 @@ export async function initDatabase() {
 
     const countVinted = await db.vintedCatalog.count();
     if (countVinted === 0) {
-      await loadRealVintedDressing();
+      try {
+        await loadRealVintedDressing();
+      } catch (e) {
+        console.warn('Initial live Vinted sync failed (relying on cloud sync if configured):', e);
+      }
     }
 
     // Only seed fallback local stock if Supabase is NOT configured and local stock is empty
