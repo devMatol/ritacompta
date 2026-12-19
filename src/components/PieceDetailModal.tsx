@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Item, VintedItem } from '../types';
 import { formatEur } from '../services/format';
 import { smartMatch, isCostSet } from '../services/matching';
 import { resolveVintedUrl } from '../services/vintedUrl';
-import { X, ExternalLink, Package, CheckCircle2, Edit2, Trash2, Plus, Sparkles, Tag } from 'lucide-react';
+import { PiecePhoto } from './PiecePhoto';
+import { X, ExternalLink, CheckCircle2, Edit2, Trash2, Plus } from 'lucide-react';
 
 export type PieceDetailMode = 'stock' | 'vinted_missing' | 'vinted_unimported';
 
@@ -110,8 +112,13 @@ export const PieceDetailModal: React.FC<PieceDetailModalProps> = ({
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="relative w-full max-w-2xl bg-[#17111A] border border-[rgba(255,190,220,0.14)] rounded-2xl shadow-2xl overflow-hidden my-auto flex flex-col max-h-[92vh] animate-fade-in">
         
         {/* Header bar */}
@@ -153,18 +160,13 @@ export const PieceDetailModal: React.FC<PieceDetailModalProps> = ({
             {/* Left: Dominant photo + Ouvrir sur Vinted button */}
             <div className="space-y-3">
               <div className="relative aspect-[4/5] rounded-xl overflow-hidden bg-black/40 border border-[rgba(255,190,220,0.12)]">
-                {photo ? (
-                  <img
-                    src={photo}
-                    alt={title}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <div className="w-full h-full flex flex-col items-center justify-center text-secondary">
-                    <Package size={36} className="opacity-30 mb-2" />
-                    <span className="text-xs text-tertiary">Pas de photo</span>
-                  </div>
-                )}
+                <PiecePhoto
+                  src={photo}
+                  brand={brand}
+                  alt={title}
+                  className="w-full h-full object-cover"
+                  initialClassName="text-5xl"
+                />
 
                 {size && (
                   <span className="absolute top-2.5 right-2.5 text-xs font-semibold px-2 py-0.5 rounded bg-black/75 backdrop-blur-md text-primary border border-white/10">
@@ -354,6 +356,7 @@ export const PieceDetailModal: React.FC<PieceDetailModalProps> = ({
         </div>
 
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

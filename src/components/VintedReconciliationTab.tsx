@@ -4,7 +4,8 @@ import { VintedSyncResult } from '../db';
 import { isSameVintedItem, isVintedItemImported } from '../services/matching';
 import { formatEur } from '../services/format';
 import { PieceDetailModal, PieceDetailMode } from './PieceDetailModal';
-import { ExternalLink, Search, RefreshCw, Plus, Package, Sparkles, AlertTriangle, Trash2, CheckCircle2 } from 'lucide-react';
+import { PiecePhoto } from './PiecePhoto';
+import { ExternalLink, Search, RefreshCw, Plus, Sparkles, AlertTriangle, Trash2, CheckCircle2 } from 'lucide-react';
 
 const LAST_LIVE_SYNC_KEY = 'kozha_last_live_vinted_sync';
 
@@ -256,13 +257,13 @@ export const VintedReconciliationTab: React.FC<VintedReconciliationTabProps> = (
                     className="flex items-center gap-3 min-w-0 cursor-pointer flex-1 group"
                   >
                     <div className="w-16 h-16 rounded-lg bg-black/40 overflow-hidden shrink-0 border border-white/10 group-hover:border-[rgba(255,143,192,0.4)] transition-colors">
-                      {item.photo ? (
-                        <img src={item.photo} alt={item.title} className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105" />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-secondary">
-                          <Package size={20} className="opacity-40" />
-                        </div>
-                      )}
+                      <PiecePhoto
+                        src={item.photo}
+                        brand={item.brand}
+                        alt={item.title}
+                        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                        initialClassName="text-xl"
+                      />
                     </div>
 
                     <div className="min-w-0">
@@ -370,13 +371,13 @@ export const VintedReconciliationTab: React.FC<VintedReconciliationTabProps> = (
                   className="flex items-center gap-3 min-w-0 cursor-pointer flex-1 group"
                 >
                   <div className="w-16 h-16 rounded-lg bg-black/40 overflow-hidden shrink-0 border border-white/10 group-hover:border-[rgba(255,143,192,0.4)] transition-colors">
-                    {vnt.photo ? (
-                      <img src={vnt.photo} alt={vnt.title} className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105" />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center text-secondary">
-                        <Package size={20} className="opacity-40" />
-                      </div>
-                    )}
+                    <PiecePhoto
+                      src={vnt.photo}
+                      brand={vnt.brand}
+                      alt={vnt.title}
+                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                      initialClassName="text-xl"
+                    />
                   </div>
 
                   <div className="min-w-0">

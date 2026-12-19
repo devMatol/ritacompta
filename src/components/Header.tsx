@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { Menu, X, RefreshCw, Smartphone, Cloud, AlertCircle } from 'lucide-react';
 
 export type TabType = 'dashboard' | 'inventory' | 'sales' | 'vinted' | 'add';
@@ -166,7 +167,7 @@ export const Header: React.FC<HeaderProps> = ({
       </header>
 
       {/* MOBILE FULL-SCREEN MENU (< 768px) */}
-      {mobileMenuOpen && (
+      {mobileMenuOpen && createPortal(
         <div className="fixed inset-0 z-50 bg-[#0E0A0D]/[0.98] backdrop-blur-2xl flex flex-col justify-between p-5 animate-fade-in md:hidden">
           
           {/* Top Bar with Logo & Close Button */}
@@ -264,7 +265,8 @@ export const Header: React.FC<HeaderProps> = ({
 
           </div>
 
-        </div>
+        </div>,
+        document.body
       )}
     </>
   );

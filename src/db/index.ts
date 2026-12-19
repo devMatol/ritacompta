@@ -2,6 +2,7 @@ import Dexie, { type Table } from 'dexie';
 import { Item, Sale, VintedItem } from '../types';
 import { guessCategory } from '../services/matching';
 import { getSupabaseConfig } from './supabase';
+import { refreshAndArchiveStockPhotos } from '../services/photoArchive';
 
 export interface VintedSyncResult {
   items: VintedItem[];
@@ -69,6 +70,10 @@ export async function loadRealVintedDressing(force = false): Promise<VintedSyncR
   }
 
   const updatedCatalog = await db.vintedCatalog.toArray();
+
+  // Refresh stock item photos from fresh live catalog & trigger background permanent Storage archiving
+  void refreshAndArchiveStockPhotos(liveItems);
+
   return {
     items: updatedCatalog,
     source: 'live',

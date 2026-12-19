@@ -346,6 +346,32 @@ export default async function handler(req, res) {
             console.error(`Supabase vinted_catalog upsert error (batch ${Math.floor(i / 50) + 1}):`, upsertError);
           }
         }
+
+        // Refresh photo URLs on stock items whose vinted_id is still live (unless already permanently archived in Storage)
+        const livePhotoById = new Map(formatted.map(f => [String(f.id), f.photo]));
+        const { data: stockRows, error: stockSelectError } = await getClient()
+          .from('items')
+          .select('id, vinted_id, photo');
+        if (stockSelectError) {
+          console.error('Supabase items select error during photo refresh:', stockSelectError);
+        } else if (stockRows && stockRows.length > 0) {
+          const updates = stockRows.filter(row => {
+            if (!row.vinted_id) return false;
+            if (typeof row.photo === 'string' && row.photo.includes('/storage/v1/object/public/photos/')) return false;
+            const freshPhoto = livePhotoById.get(String(row.vinted_id));
+            return Boolean(freshPhoto && freshPhoto !== row.photo);
+          });
+          for (const row of updates) {
+            const freshPhoto = livePhotoById.get(String(row.vinted_id));
+            const { error: photoUpdateError } = await getClient()
+              .from('items')
+              .update({ photo: freshPhoto })
+              .eq('id', row.id);
+            if (photoUpdateError) {
+              console.error(`Supabase items photo refresh error for ${row.id}:`, photoUpdateError);
+            }
+          }
+        }
       } catch (dbErr) {
         console.error('Supabase sync exception in vinted-sync:', dbErr);
       }

@@ -14,6 +14,11 @@ import { CloudSyncModal } from './components/CloudSyncModal';
 import { cleanStr, guessCategory, isVintedItemImported, isSameVintedItem } from './services/matching';
 import { getNextAvailableItemId } from './services/itemUtils';
 import {
+  archiveSinglePhotoViaApi,
+  archivePhotosBatchViaApi,
+  refreshAndArchiveStockPhotos
+} from './services/photoArchive';
+import {
   getSupabaseConfig,
   getSupabaseClient,
   cloudFetchItems,
@@ -148,12 +153,14 @@ export const App: React.FC = () => {
       // 3. Fetch remote Vinted catalog (never overwrite local catalog with a smaller remote snapshot)
       const remoteCatalog = await cloudFetchVintedCatalog();
       const localCatalog = await db.vintedCatalog.toArray();
+      let effectiveCatalog = localCatalog;
       if (remoteCatalog && remoteCatalog.length > 0) {
         if (remoteCatalog.length >= localCatalog.length) {
           await db.transaction('rw', db.vintedCatalog, async () => {
             await db.vintedCatalog.clear();
             await db.vintedCatalog.bulkPut(remoteCatalog);
           });
+          effectiveCatalog = remoteCatalog;
         } else {
           console.warn(
             `Cloud Vinted catalog skipped (${remoteCatalog.length} items) because local catalog has more items (${localCatalog.length}).`
@@ -161,6 +168,11 @@ export const App: React.FC = () => {
         }
       } else if (localCatalog.length > 0) {
         await cloudSeedVintedCatalog(localCatalog);
+      }
+
+      // 4. Backfill permanent Storage photos for stock items still live in catalog
+      if (effectiveCatalog.length > 0) {
+        void refreshAndArchiveStockPhotos(effectiveCatalog);
       }
     } catch (e) {
       console.error('Error during cloud sync:', e);
@@ -456,6 +468,12 @@ export const App: React.FC = () => {
       if (getSupabaseConfig().isConfigured) {
         await cloudBulkAddItems(newItems);
       }
+      // Archive imported photos to permanent Supabase Storage in background
+      void archivePhotosBatchViaApi(
+        newItems
+          .filter((it): it is Item & { vintedId: string; photo: string } => Boolean(it.vintedId && it.photo))
+          .map(it => ({ itemId: it.id, vintedId: String(it.vintedId), photoUrl: it.photo }))
+      );
       alert(`Succès !\n${newItems.length} nouvelle(s) pièce(s) importée(s) dans l'inventaire actif.\nLes coûts d'achat sont à définir.`);
       setActiveTab('inventory');
     }
@@ -490,6 +508,11 @@ export const App: React.FC = () => {
     }
     const newId = `RITA-${String(nextNum).padStart(3, '0')}`;
 
+    // Archive photo server-side into permanent Supabase Storage before saving (fallback to vnt.photo if unavailable)
+    const archivedPhotoUrl = vnt.photo
+      ? await archiveSinglePhotoViaApi({ vintedId: vnt.id, photoUrl: vnt.photo })
+      : null;
+
     const newItem: Item = {
       id: newId,
       brand: vnt.brand,
@@ -499,7 +522,7 @@ export const App: React.FC = () => {
       source: 'Vinted Dressing',
       purchasePrice: null,
       targetPrice: vnt.price,
-      photo: vnt.photo,
+      photo: archivedPhotoUrl || vnt.photo,
       purchaseDate: vnt.publishedDate || new Date().toISOString().split('T')[0],
       publishedDate: vnt.publishedDate,
       vintedId: vnt.id,

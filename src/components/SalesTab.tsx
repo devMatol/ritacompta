@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { Sale, Item, VintedItem } from '../types';
 import { formatEur, formatDays } from '../services/format';
 import { resolveVintedUrl } from '../services/vintedUrl';
+import { PiecePhoto } from './PiecePhoto';
 import { Package, Search, Filter, ArrowLeft, ExternalLink, Calendar, Tag, ShieldCheck, ChevronRight } from 'lucide-react';
 
 interface SalesTabProps {
@@ -103,18 +104,13 @@ export const SalesTab: React.FC<SalesTabProps> = ({
             {/* Left: Big Photo & Ouvrir sur Vinted */}
             <div className="space-y-3.5">
               <div className="relative aspect-[4/5] rounded-2xl overflow-hidden bg-black/40 border border-[rgba(255,190,220,0.14)]">
-                {selectedSale.photo ? (
-                  <img
-                    src={selectedSale.photo}
-                    alt={selectedSale.title}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <div className="w-full h-full flex flex-col items-center justify-center text-secondary">
-                    <Package size={44} className="opacity-30 mb-2" />
-                    <span className="text-xs text-tertiary">Pas de photo</span>
-                  </div>
-                )}
+                <PiecePhoto
+                  src={selectedSale.photo}
+                  brand={selectedSale.brand}
+                  alt={selectedSale.title}
+                  className="w-full h-full object-cover"
+                  initialClassName="text-5xl"
+                />
 
                 <div className="absolute top-3 left-3">
                   <span className="text-xs font-mono px-2 py-0.5 rounded bg-black/75 backdrop-blur-md text-secondary border border-white/10">
@@ -318,13 +314,13 @@ export const SalesTab: React.FC<SalesTabProps> = ({
                 >
                   {/* Photo */}
                   <div className="w-16 h-16 rounded-md bg-white/[0.04] overflow-hidden shrink-0 border border-[rgba(255,190,220,0.10)]">
-                    {sale.photo ? (
-                      <img src={sale.photo} alt={sale.title} className="w-full h-full object-cover" />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center text-secondary">
-                        <Package size={20} className="opacity-40" />
-                      </div>
-                    )}
+                    <PiecePhoto
+                      src={sale.photo}
+                      brand={sale.brand}
+                      alt={sale.title}
+                      className="w-full h-full object-cover"
+                      initialClassName="text-xl"
+                    />
                   </div>
 
                   {/* Info */}
@@ -400,17 +396,15 @@ export const SalesTab: React.FC<SalesTabProps> = ({
                           {sale.saleDate}
                         </td>
                         <td className="py-3 px-3">
-                          {sale.photo ? (
-                            <img
+                          <div className="w-11 h-11 rounded-md overflow-hidden border border-[rgba(255,190,220,0.10)] group-hover:border-[rgba(255,143,192,0.3)] transition-colors">
+                            <PiecePhoto
                               src={sale.photo}
+                              brand={sale.brand}
                               alt={sale.title}
-                              className="w-11 h-11 object-cover rounded-md border border-[rgba(255,190,220,0.10)] group-hover:border-[rgba(255,143,192,0.3)] transition-colors"
+                              className="w-full h-full object-cover"
+                              initialClassName="text-base"
                             />
-                          ) : (
-                            <div className="w-11 h-11 rounded-md bg-white/[0.03] border border-dashed border-[rgba(255,190,220,0.12)] flex items-center justify-center text-secondary">
-                              <Package size={14} className="opacity-40" />
-                            </div>
-                          )}
+                          </div>
                         </td>
                         <td className="py-3 px-4">
                           <div className="font-semibold text-sm text-primary group-hover:text-accent-light transition-colors">{sale.brand}</div>

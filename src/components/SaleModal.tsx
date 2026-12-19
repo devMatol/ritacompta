@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { Item } from '../types';
 import { isCostSet } from '../services/matching';
 import { formatEur } from '../services/format';
-import { Package, X, Check } from 'lucide-react';
+import { PiecePhoto } from './PiecePhoto';
+import { X, Check } from 'lucide-react';
 
 interface SaleModalProps {
   isOpen: boolean;
@@ -42,8 +44,13 @@ export const SaleModal: React.FC<SaleModalProps> = ({
     onClose();
   };
 
-  return (
-    <div className="fixed inset-0 z-50 bg-[#0E0A0D]/80 backdrop-blur-md flex items-center justify-center p-4">
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 bg-[#0E0A0D]/80 backdrop-blur-md flex items-center justify-center p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="card-glossy w-full max-w-md p-5 sm:p-6 shadow-2xl animate-fade-in relative">
         
         {/* Header */}
@@ -67,13 +74,15 @@ export const SaleModal: React.FC<SaleModalProps> = ({
 
         {/* Item Summary */}
         <div className="flex items-center gap-3 p-3 rounded-xl bg-white/[0.02] border border-[rgba(255,190,220,0.08)] mb-4">
-          {item.photo ? (
-            <img src={item.photo} alt={item.title} className="w-14 h-14 object-cover rounded-lg border border-white/10 shrink-0" />
-          ) : (
-            <div className="w-14 h-14 rounded-lg bg-black/40 flex items-center justify-center text-secondary shrink-0">
-              <Package size={20} className="opacity-40" />
-            </div>
-          )}
+          <div className="w-14 h-14 rounded-lg overflow-hidden border border-white/10 shrink-0">
+            <PiecePhoto
+              src={item.photo}
+              brand={item.brand}
+              alt={item.title}
+              className="w-full h-full object-cover"
+              initialClassName="text-xl"
+            />
+          </div>
           <div className="min-w-0">
             <div className="font-semibold text-sm text-primary truncate">{item.brand}</div>
             <div className="text-xs text-secondary truncate">{item.title}</div>
@@ -157,6 +166,7 @@ export const SaleModal: React.FC<SaleModalProps> = ({
         </form>
 
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

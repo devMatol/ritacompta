@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Cloud, Check, X, AlertCircle, Database, Copy, RefreshCw } from 'lucide-react';
 import { getSupabaseConfig, saveSupabaseConfig, clearSupabaseConfig, getSupabaseClient } from '../db/supabase';
 
@@ -126,8 +127,13 @@ alter publication supabase_realtime add table vinted_catalog;`;
     setTimeout(() => setCopiedSql(false), 2000);
   };
 
-  return (
-    <div className="fixed inset-0 z-50 bg-[#0E0A0D]/80 backdrop-blur-md flex items-center justify-center p-4">
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 bg-[#0E0A0D]/80 backdrop-blur-md flex items-center justify-center p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="card-glossy w-full max-w-lg p-5 sm:p-6 shadow-2xl animate-fade-in max-h-[90vh] overflow-y-auto">
         
         <div className="flex justify-between items-baseline pb-3 mb-4 border-b border-[rgba(255,190,220,0.07)]">
@@ -246,6 +252,7 @@ alter publication supabase_realtime add table vinted_catalog;`;
         </form>
 
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

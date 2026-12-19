@@ -4,6 +4,7 @@ import { smartMatch, isCostSet } from '../services/matching';
 import { formatEur } from '../services/format';
 import { resolveVintedUrl } from '../services/vintedUrl';
 import { PieceDetailModal } from './PieceDetailModal';
+import { PiecePhoto } from './PiecePhoto';
 import { Search, Package, MoreHorizontal, Check, Edit2, Trash2, ArrowUpDown, ExternalLink } from 'lucide-react';
 
 interface InventoryTabProps {
@@ -306,19 +307,14 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                   onClick={() => setSelectedItemForDetail(item)}
                   className="relative aspect-[4/5] bg-black/40 overflow-hidden cursor-pointer"
                 >
-                  {item.photo ? (
-                    <img
-                      src={item.photo}
-                      alt={item.title}
-                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                      loading="lazy"
-                    />
-                  ) : (
-                    <div className="w-full h-full flex flex-col items-center justify-center text-secondary">
-                      <Package size={28} className="opacity-30 mb-1" />
-                      <span className="text-[10px] text-tertiary">Pas de photo</span>
-                    </div>
-                  )}
+                  <PiecePhoto
+                    src={item.photo}
+                    brand={item.brand}
+                    alt={item.title}
+                    className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                    initialClassName="text-4xl"
+                    loading="lazy"
+                  />
 
                   {/* Badge Référence haut gauche (monospace) */}
                   <span className="absolute top-2 left-2 text-[10px] font-mono px-1.5 py-0.5 rounded-sm bg-black/75 backdrop-blur-md text-secondary border border-white/10">
